@@ -71,6 +71,14 @@ async def enviar_mensagem(session_id: str, texto: str) -> dict:
     return await _executar(sessao, conteudo)
 
 
+async def responder_confirmacao(session_id: str, confirmacao_id: str, confirmado: bool) -> dict:
+    sessao = await _sessao_existente(session_id)
+    pendencia = next((p for p in confirmacoes.pendencias(sessao.events) if p.id == confirmacao_id), None)
+    if pendencia is None:
+        raise ConfirmacaoNaoPendente(confirmacao_id)
+    return await _executar(sessao, confirmacoes.montar_resposta(pendencia, confirmado))
+
+
 def _texto(evento: Event) -> str:
     if evento.partial or evento.author == "user" or not evento.content or not evento.content.parts:
         return ""

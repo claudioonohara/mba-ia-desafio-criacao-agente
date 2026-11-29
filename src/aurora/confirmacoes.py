@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from google.genai import types
+
 NOME = "adk_request_confirmation"
 
 
@@ -30,3 +32,8 @@ def pendencias(eventos) -> list[Pendencia]:
 
 def para_api(itens: list[Pendencia]) -> list[dict]:
     return [{"id": p.id, "acao": p.acao, "detalhes": p.detalhes} for p in itens]
+
+
+def montar_resposta(pendencia: Pendencia, confirmado: bool) -> types.Content:
+    return types.Content(role="user", parts=[types.Part(function_response=types.FunctionResponse(
+        id=pendencia.id, name=NOME, response={"confirmed": confirmado}))])
