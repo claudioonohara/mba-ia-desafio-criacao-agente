@@ -1,13 +1,23 @@
+import logging
 from functools import cache
 
 from google.adk.apps import App
 from google.adk.events import Event
 from google.adk.runners import Runner
 from google.adk.sessions import DatabaseSessionService, Session
+from google.adk.tools import FunctionTool
 from google.genai import types
 
 from aurora import catalogo, config, confirmacoes, repositorio
 from aurora.agent import root_agent
+from aurora.tools.reservas import TOOLS_RESERVAS
+from aurora.tools.visitantes import TOOLS_VISITANTES
+
+_log = logging.getLogger(__name__)
+
+TOOLS_AURORA = frozenset(
+    t.name if isinstance(t, FunctionTool) else t.__name__ for t in TOOLS_RESERVAS + TOOLS_VISITANTES
+)
 
 
 class SessaoInexistente(Exception):
@@ -85,15 +95,50 @@ def _texto(evento: Event) -> str:
     return "".join(p.text for p in evento.content.parts if p.text and not p.thought).strip()
 
 
-async def _executar(sessao: Session, conteudo: types.Content) -> dict:
-    resposta = ""
-    async for evento in obter_runner().run_async(user_id=sessao.user_id, session_id=sessao.id, new_message=conteudo):
-        texto = _texto(evento)
-        if texto:
-            resposta = texto
-    atual = await obter_session_service().get_session(
+def _ultima_tool(eventos: list[Event]) -> types.FunctionResponse | None:
+    respostas = [r for e in eventos for r in e.get_function_responses() if r.name in TOOLS_AURORA]
+    return respostas[-1] if respostas else None
+
+
+def _resposta_da_tool(saida: dict) -> str:
+    status = saida.get("status")
+    if status == "reservada":
+        area = catalogo.encontrar_area(saida["area"])
+        nome = area["nome"] if area else saida["area"]
+        return f"Reserva confirmada: {nome} em {saida['data']}, código {saida['codigo']}."
+    if status == "indisponivel":
+        return "Essa data não está disponível."
+    if status == "recusada":
+        return "Tudo certo, nada foi reservado."
+    if status == "autorizado":
+        visitante = saida["visitante"]
+        return f"Entrada de {visitante['nome']} liberada para {visitante['data']}."
+    return ""
+
+
+async def _recarregar(sessao: Session) -> Session:
+    return await obter_session_service().get_session(
         app_name=config.APP_NAME, user_id=sessao.user_id, session_id=sessao.id
     )
+
+
+async def _executar(sessao: Session, conteudo: types.Content) -> dict:
+    inicio = len(sessao.events)
+    resposta = ""
+    try:
+        async for evento in obter_runner().run_async(user_id=sessao.user_id, session_id=sessao.id, new_message=conteudo):
+            texto = _texto(evento)
+            if texto:
+                resposta = texto
+    except Exception:
+        atual = await _recarregar(sessao)
+        tool = _ultima_tool(atual.events[inicio:])
+        if tool is None:
+            raise
+        _log.warning("falha depois da tool %s; resposta montada do status", tool.name, exc_info=True)
+        resposta = _resposta_da_tool(tool.response or {})
+    else:
+        atual = await _recarregar(sessao)
     return {
         "resposta": resposta,
         "confirmacoes_pendentes": confirmacoes.para_api(confirmacoes.pendencias(atual.events)),
