@@ -57,3 +57,40 @@ def cancelar_reserva(apartamento: str, area: str, data: str) -> dict | None:
                 (db.agora(), apartamento, area, data),
             ).fetchall()
     return dict(linhas[0]) if linhas else None
+
+
+def listar_visitantes(apartamento: str) -> list[dict]:
+    with closing(db.conectar()) as conn:
+        linhas = conn.execute(
+            "SELECT nome, data FROM visitantes WHERE apartamento = ? ORDER BY data, nome",
+            (apartamento,),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def criar_visitante(apartamento: str, nome: str, data: str) -> dict:
+    with closing(db.conectar()) as conn:
+        with db.transacao(conn):
+            conn.execute(
+                "INSERT INTO visitantes (apartamento, nome, data, criado_em) VALUES (?, ?, ?, ?)",
+                (apartamento, nome, data, db.agora()),
+            )
+    return {"nome": nome, "data": data}
+
+
+def registrar_sessao(session_id: str, apartamento: str) -> None:
+    with closing(db.conectar()) as conn:
+        with db.transacao(conn):
+            conn.execute(
+                "INSERT INTO sessoes (session_id, apartamento, criada_em) VALUES (?, ?, ?)",
+                (session_id, apartamento, db.agora()),
+            )
+
+
+def apartamento_da_sessao(session_id: str) -> str | None:
+    with closing(db.conectar()) as conn:
+        linha = conn.execute(
+            "SELECT apartamento FROM sessoes WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    return linha["apartamento"] if linha else None
