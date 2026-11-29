@@ -11,6 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
+aurora-api = "aurora.api:main"
 aurora-restaurar = "aurora.restaurar:main"
 
 [build-system]
