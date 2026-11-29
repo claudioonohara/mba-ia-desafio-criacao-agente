@@ -1,0 +1,92 @@
+from functools import cache
+
+from google.adk.apps import App
+from google.adk.events import Event
+from google.adk.runners import Runner
+from google.adk.sessions import DatabaseSessionService, Session
+from google.genai import types
+
+from aurora import catalogo, config, confirmacoes, repositorio
+from aurora.agent import root_agent
+
+
+class SessaoInexistente(Exception):
+    pass
+
+
+class ConfirmacaoNaoPendente(Exception):
+    pass
+
+
+@cache
+def obter_session_service() -> DatabaseSessionService:
+    config.SESSOES_DB.parent.mkdir(parents=True, exist_ok=True)
+    return DatabaseSessionService(f"sqlite+aiosqlite:///{config.SESSOES_DB}", connect_args={"timeout": 30})
+
+
+@cache
+def obter_runner() -> Runner:
+    return Runner(app=App(name=config.APP_NAME, root_agent=root_agent), session_service=obter_session_service())
+
+
+def reiniciar() -> None:
+    obter_runner.cache_clear()
+    obter_session_service.cache_clear()
+
+
+async def criar_sessao(apartamento: str) -> str:
+    if not catalogo.apartamento_existe(apartamento):
+        raise ValueError(f"apartamento inexistente: {apartamento}")
+    sessao = await obter_session_service().create_session(
+        app_name=config.APP_NAME, user_id=apartamento, state={"apartamento": apartamento}
+    )
+    repositorio.registrar_sessao(sessao.id, apartamento)
+    return sessao.id
+
+
+async def obter_sessao(session_id: str) -> Session | None:
+    apartamento = repositorio.apartamento_da_sessao(session_id)
+    if apartamento is None:
+        return None
+    return await obter_session_service().get_session(
+        app_name=config.APP_NAME, user_id=apartamento, session_id=session_id
+    )
+
+
+async def _sessao_existente(session_id: str) -> Session:
+    sessao = await obter_sessao(session_id)
+    if sessao is None:
+        raise SessaoInexistente(session_id)
+    return sessao
+
+
+async def listar_eventos(session_id: str) -> list[dict]:
+    sessao = await _sessao_existente(session_id)
+    return [e.model_dump(mode="json", exclude_none=True) for e in sessao.events]
+
+
+async def enviar_mensagem(session_id: str, texto: str) -> dict:
+    sessao = await _sessao_existente(session_id)
+    conteudo = types.Content(role="user", parts=[types.Part(text=texto)])
+    return await _executar(sessao, conteudo)
+
+
+def _texto(evento: Event) -> str:
+    if evento.partial or evento.author == "user" or not evento.content or not evento.content.parts:
+        return ""
+    return "".join(p.text for p in evento.content.parts if p.text and not p.thought).strip()
+
+
+async def _executar(sessao: Session, conteudo: types.Content) -> dict:
+    resposta = ""
+    async for evento in obter_runner().run_async(user_id=sessao.user_id, session_id=sessao.id, new_message=conteudo):
+        texto = _texto(evento)
+        if texto:
+            resposta = texto
+    atual = await obter_session_service().get_session(
+        app_name=config.APP_NAME, user_id=sessao.user_id, session_id=sessao.id
+    )
+    return {
+        "resposta": resposta,
+        "confirmacoes_pendentes": confirmacoes.para_api(confirmacoes.pendencias(atual.events)),
+    }
